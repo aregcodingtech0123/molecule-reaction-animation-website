@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatMessage } from "@/lib/ai/chat-types";
 import { postChatMessages, processAssistantReply } from "@/lib/ai/chat-api";
+import { pubchemChatErrorText, pubchemContextHasOmissions, removePubChemCidFromLocation } from "@/lib/ai/chat-pubchem";
 import {
   creditShortfallMessage,
   INSUFFICIENT_CREDITS_CODE,
@@ -51,6 +52,10 @@ export function useAiChat(options: UseAiChatOptions = {}) {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Optional PubChem compound selected for this chat: only its CID is ever sent. Never part of the visible transcript.
+  const [pubchemCid, setPubchemCid] = useState<number | null>(null);
+  // True when the last response said some PubChem fields were not included in the AI context.
+  const [pubchemNotice, setPubchemNotice] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const { isAuthenticated, credits, user, openAuthModal, openBillingModal, fetchBalance } = useAuth();
@@ -70,7 +75,22 @@ export function useAiChat(options: UseAiChatOptions = {}) {
     setInput("");
     setError(null);
     setLoading(false);
+    setPubchemCid(null);
+    setPubchemNotice(false);
   }, [welcomeMessage]);
+
+  const selectPubChemCid = useCallback((cid: number) => {
+    setPubchemCid(cid);
+    setPubchemNotice(false);
+  }, []);
+
+  /** Clears the selection: the next request is an ordinary one with no PubChem context. */
+  const clearPubChemContext = useCallback(() => {
+    setPubchemCid(null);
+    setPubchemNotice(false);
+    // A `?pubchemCid=` left in the address bar would re-select the removed compound on reload or when this page is revisited.
+    removePubChemCidFromLocation();
+  }, []);
 
   const sendMessage = useCallback(async () => {
     const text = input.trim();
@@ -132,10 +152,12 @@ export function useAiChat(options: UseAiChatOptions = {}) {
     setMessages((prev) => [...prev, userMessage]);
     setInput("");
     setError(null);
+    setPubchemNotice(false);
     setLoading(true);
 
     try {
-      const reply = await postChatMessages(historyForApi);
+      const reply = await postChatMessages(historyForApi, pubchemCid);
+      setPubchemNotice(pubchemContextHasOmissions(reply.pubchemContext));
       const { displayMessage, smiles, molecule } = await processAssistantReply(reply.message);
 
       if (molecule && smiles && onMoleculeGenerated) {
@@ -192,15 +214,17 @@ export function useAiChat(options: UseAiChatOptions = {}) {
         ]);
         openBillingModal(INSUFFICIENT_CREDITS_MESSAGE);
       }
-      setError(errMsg);
+      const pubchemText = pubchemChatErrorText(errMsg, t);
+      setError(pubchemText ?? errMsg);
       toast.error(
-        errMsg === "EMAIL_NOT_VERIFIED"
+        pubchemText ??
+          (errMsg === "EMAIL_NOT_VERIFIED"
           ? (t.ai_gate_verify ?? AUTH_GATE_VERIFY_MESSAGE)
           : errMsg === "INSUFFICIENT_CREDITS"
             ? (t.ai_gate_credits ?? AUTH_GATE_CREDITS_MESSAGE)
             : errMsg === "UNAUTHORIZED"
               ? (t.toast_session_expired ?? "Your session has expired. Please sign in again.")
-              : errMsg,
+              : errMsg),
       );
     } finally {
       setLoading(false);
@@ -216,12 +240,8 @@ export function useAiChat(options: UseAiChatOptions = {}) {
     openAuthModal,
     openBillingModal,
     fetchBalance,
-    t.ai_gate_login,
-    t.ai_gate_credits,
-    t.ai_gate_verify,
-    t.toast_molecule_ready,
-    t.toast_request_failed,
-    t.toast_session_expired,
+    pubchemCid,
+    t,
   ]);
 
   const handleKeyDown = useCallback(
@@ -246,6 +266,10 @@ export function useAiChat(options: UseAiChatOptions = {}) {
     inputRef,
     handleKeyDown,
     setError,
+    pubchemCid,
+    pubchemNotice,
+    selectPubChemCid,
+    clearPubChemContext,
   };
 }
 

@@ -127,6 +127,9 @@ const BASE_ROUTES: readonly SeoRoute[] = [
   { path: "/dashboard", title: "Dashboard", description: "Your credit balance and purchase history.", robots: "noindex" },
   { path: "/ai-lab", title: "AI Lab", description: "Chat with the lab assistant and see molecules in 3D.", robots: "noindex" },
   { path: "/profile", title: "Profile", description: "Your account details.", robots: "noindex" },
+  // Signed-in users only (the API routes enforce it); the page itself shows a sign-in prompt. Not in PROTECTED_PREFIXES on
+  // purpose: that list drives the proxy redirect and is pinned by tests/api/session-cookie.test.ts.
+  { path: "/compounds", title: "Compound search", description: "Search PubChem for a compound and see its properties, identifiers and 2D structure.", robots: "noindex" },
 ];
 
 /**

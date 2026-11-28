@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { useAiChat } from "@/hooks/useAiChat";
+import { parseCidInput, PUBCHEM_CID_PARAM, removePubChemCidFromLocation } from "@/lib/ai/chat-pubchem";
 import { AiChatPanel } from "@/components/ai/AiChatPanel";
 import { AiLabCanvas } from "@/components/ai/AiLabCanvas";
 import { StudioContextPills } from "@/components/layout/StudioContextPills";
@@ -19,6 +20,20 @@ export default function AiLabPage() {
   const chat = useAiChat({
     onMoleculeGenerated: setPreviewMolecule,
   });
+
+  // Entry point A: the compound page links here with `?pubchemCid=<n>`. Only a plain positive whole number is accepted, and it
+  // becomes the same explicit, removable selection as the chat's own "Add compound context" (no separate path). Read once, on
+  // mount, without useSearchParams (which would need a Suspense boundary for this statically rendered page). Once consumed
+  // (valid or not) the parameter is removed from the address bar, so a reload or a later visit cannot re-select a context the
+  // user has since removed. The selection itself lives in state, not in the URL.
+  const { selectPubChemCid } = chat;
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get(PUBCHEM_CID_PARAM);
+    if (raw === null) return;
+    const cid = parseCidInput(raw);
+    if (cid !== null) selectPubChemCid(cid);
+    removePubChemCidFromLocation();
+  }, [selectPubChemCid]);
 
   return (
     <main className="min-h-screen flex flex-col">

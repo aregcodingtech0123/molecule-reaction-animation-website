@@ -22,6 +22,7 @@ export function Footer() {
     { label: t.nav_ai_lab ?? "AI Lab", href: "/ai-lab" },
     { label: t.nav_explore, href: "/explore" },
     { label: t.nav_atom_models ?? "Atom Models", href: "/atom-models" },
+    { label: t.nav_compounds ?? "Compounds", href: "/compounds" },
     { label: t.nav_pricing ?? "Pricing", href: "/pricing" },
   ];
 
