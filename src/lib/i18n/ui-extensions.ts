@@ -1,5 +1,6 @@
 import type { Locale } from "./types";
 import { getAccountUi } from "./account-ui";
+import { getPubChemChatUi } from "./pubchem-chat-ui";
 
 /** UI strings added after initial JSON generation (phases, elements, etc.) */
 const MEASUREMENT_UI: Record<string, string> = {
@@ -580,5 +581,6 @@ export function getUiExtensions(locale: Locale): Record<string, string> {
     ...EXPLORE_LAYOUT_UI,
     ...(EXTENSIONS[locale] ?? EXTENSIONS.en),
     ...getAccountUi(locale),
+    ...getPubChemChatUi(locale),
   };
 }

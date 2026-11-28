@@ -104,6 +104,20 @@ Body limits on Express (32 kb / 256 kb, verified against decompression bombs) an
 billing call bounded (SEC-17); in-memory rate limiters are per instance (single-instance launch, LAUNCH_NOTES).
 Pages are server-rendered per request since the nonce CSP (SEC-18) — size the Next host accordingly.
 
+### 5.6 PubChem compound context in the AI chat (Phase 3)
+
+A user may attach one PubChem compound to a chat turn. The client sends only a CID; the server retrieves the record through the
+PubChem service, builds a fixed-order JSON block, withholds any value with control or direction characters, instruction-like text or
+a marker collision, frames it with a per-request random id as a separate user turn, caps it at 8,000 characters and adds a short
+"untrusted reference data" instruction to the system prompt. Every PubChem step runs before the credit reservation; a failure ends
+the request with no reservation and no model call. Details: `docs/pubchem/PHASE3_GEMINI_DESIGN.md`.
+
+Residual risks, accepted and **not eliminated**: PubChem text is third-party-contributed and may carry instruction-like content;
+the pattern set is a heuristic and cannot reliably catch other languages, paraphrases, homoglyphs or multi-field attacks; Gemini
+gives no guarantee that its answer is grounded in, or consistent with, the supplied data; the shared cache can serve data up to
+seven days old; and the preamble is defense in depth that has not been tested against Gemini. The owner/legal privacy review (D9) of
+PubChem-derived context reaching Google is **pending**, and production release is prohibited until it is completed.
+
 ## 6. Assumptions and out of scope
 
 * TLS terminates at the hosting platforms; `CLIENT_IP_HEADER` / `TRUST_PROXY_HOPS` are set to match them (runbook).

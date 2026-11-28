@@ -21,8 +21,14 @@ import { BodyTooLargeError, CHAT_MAX_BODY_BYTES, readBodyWithLimit } from "@/lib
 import { crossSiteRejection, isCrossSiteRequest } from "@/lib/security/csrf";
 import { boundConversation, geminiMaxOutputTokens, geminiTimeoutMs } from "@/lib/ai/gemini-limits";
 import { withDeadline } from "@/lib/http/deadline";
+import { pubchemChatFailureResponse, resolvePubChemChatContext } from "@/lib/pubchem/chat-context";
 
 const MAX_MESSAGES = 24;
+
+/** The existing 499 body, shared by the pre-reservation (nothing to release) and post-reservation (refund first) paths. */
+function clientClosedRequestResponse(): Response {
+  return Response.json({ error: "CLIENT_CLOSED_REQUEST" }, { status: 499 });
+}
 
 function isAbortError(err: unknown): boolean {
   const name = err && typeof err === "object" && "name" in err ? String((err as { name: unknown }).name) : "";
@@ -132,6 +138,32 @@ export async function POST(request: Request) {
     return Response.json({ error: "The last message must be from the user." }, { status: 400 });
   }
 
+  // Bounded prompt and answer (SEC-16): the history is the user's to send, its cost is ours. Built before the reservation
+  // (it is a pure mapping) so that PubChem context can be composed into it without touching the billing steps.
+  const contents = boundConversation(messages).map((m) => ({
+    role: m.role === "assistant" ? ("model" as const) : ("user" as const),
+    parts: [{ text: m.content.trim() }],
+  }));
+
+  // Optional PubChem compound context (Phase 3). EVERYTHING PubChem-related — selector validation, the per-user lookup limit,
+  // retrieval, preparation and composition — completes here, BEFORE any credit is reserved. A failure returns now: nothing
+  // reserved, nothing charged, no model call. With no selector this is a no-op and `geminiRequest` is the ordinary request.
+  //
+  // Abort handling (only for a request that carries a selector; an ordinary request is unchanged): nothing is reserved yet, so there is
+  // nothing to release. An already-aborted request stops before the limiter and the service are touched. The signal is deliberately NOT
+  // passed into the shared PubChem service (its cache and single-flight are shared with other callers, so one caller leaving must not
+  // abort an upstream request someone else awaits): a lookup already under way finishes, and its result is simply not used.
+  const hasPubChemSelector = body.pubchemContext !== undefined;
+  if (hasPubChemSelector && request.signal.aborted) return clientClosedRequestResponse();
+  const geminiRequest = await resolvePubChemChatContext({
+    selector: body.pubchemContext,
+    userId: session.sub,
+    systemInstruction: LAB_ASSISTANT_SYSTEM_INSTRUCTION,
+    contents,
+  });
+  if (hasPubChemSelector && request.signal.aborted) return clientClosedRequestResponse();
+  if (geminiRequest.kind === "failure") return pubchemChatFailureResponse(geminiRequest.failure);
+
   // Server-generated, single-use reference for this turn's reservation. The
   // client never sees or chooses it.
   const chatTurnId = randomUUID();
@@ -205,7 +237,7 @@ export async function POST(request: Request) {
       referenceId: chatTurnId,
     });
     await refund("client_cancelled");
-    return Response.json({ error: "CLIENT_CLOSED_REQUEST" }, { status: 499 });
+    return clientClosedRequestResponse();
   };
 
   const apiKey = process.env.GEMINI_API_KEY;
@@ -214,12 +246,6 @@ export async function POST(request: Request) {
     await refund("gemini_api_key_missing");
     return Response.json({ error: "AI service unavailable. Please try again." }, { status: 503 });
   }
-
-  // Bounded prompt and answer (SEC-16): the history is the user's to send, its cost is ours.
-  const contents = boundConversation(messages).map((m) => ({
-    role: m.role === "assistant" ? ("model" as const) : ("user" as const),
-    parts: [{ text: m.content.trim() }],
-  }));
 
   const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
 
@@ -233,9 +259,9 @@ export async function POST(request: Request) {
     response = await withDeadline(geminiTimeoutMs(), (abortSignal) =>
       ai.models.generateContent({
         model,
-        contents,
+        contents: geminiRequest.contents,
         config: {
-          systemInstruction: LAB_ASSISTANT_SYSTEM_INSTRUCTION,
+          systemInstruction: geminiRequest.systemInstruction,
           temperature: 0.7,
           maxOutputTokens: geminiMaxOutputTokens(),
           abortSignal: AbortSignal.any([abortSignal, request.signal]),
@@ -298,5 +324,10 @@ export async function POST(request: Request) {
   // Only here: the answer passed validation, its capture is confirmed, and it WILL be returned. One bounded attempt to record
   // that. It cannot throw and cannot change anything above: the charge, the answer and the model call are final.
   if (trackDelivery) await recordDeliveryAttempt({ referenceId: chatTurnId, capabilities });
-  return Response.json({ message: text, balance: settlement.balance });
+  // `pubchemContext` (a sibling of message and balance) only when useful PubChem context was actually sent to the model.
+  return Response.json({
+    message: text,
+    balance: settlement.balance,
+    ...(geminiRequest.kind === "context" && { pubchemContext: geminiRequest.pubchemContext }),
+  });
 }

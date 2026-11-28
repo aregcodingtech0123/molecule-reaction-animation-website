@@ -41,7 +41,7 @@ export default defineConfig({
           name: "unit",
           environment: "jsdom",
           include: ["tests/unit/**/*.test.{ts,tsx}"],
-          setupFiles: ["tests/setup/network.ts", "tests/setup/dom.ts", "tests/setup/owner-env.ts"],
+          setupFiles: ["tests/setup/network.ts", "tests/setup/dom-when-available.ts", "tests/setup/owner-env.ts"],
         },
       },
       {

@@ -18,6 +18,7 @@ import {
   BookOpen,
   Grid3X3,
   Images,
+  Search,
 } from "lucide-react";
 import { useStudioMode } from "@/context/StudioModeContext";
 import { useAuth } from "@/context/AuthContext";
@@ -52,9 +53,13 @@ export function Navbar() {
     }
   }, [setActiveMode, closeMobileNav, pathname, router]);
 
-  useEffect(() => {
-    closeMobileNav();
-  }, [pathname, closeMobileNav]);
+  // A route change closes the drawer, whoever started it (a link, router.push, browser back/forward). Done while rendering, from the
+  // pathname the drawer was last reconciled with, so no effect has to set state after the new route has already rendered.
+  const [drawerPathname, setDrawerPathname] = useState(pathname);
+  if (pathname !== drawerPathname) {
+    setDrawerPathname(pathname);
+    setIsMobileNavOpen(false);
+  }
 
   useEffect(() => {
     if (!isMobileNavOpen) return;
@@ -255,6 +260,15 @@ export function Navbar() {
                     ui={ui}
                   >
                     {t.nav_periodic_table ?? "Periodic Table"}
+                  </MobileNavLink>
+                  <MobileNavLink
+                    href="/compounds"
+                    active={pathname === "/compounds"}
+                    onClick={closeMobileNav}
+                    icon={<Search className="h-4 w-4 opacity-80" />}
+                    ui={ui}
+                  >
+                    {t.nav_compounds ?? "Compounds"}
                   </MobileNavLink>
                   <MobileNavLink
                     href="/pricing"

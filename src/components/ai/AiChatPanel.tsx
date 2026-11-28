@@ -8,6 +8,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { useLanguage } from "@/context/LanguageContext";
 import { cn } from "@/lib/utils";
 import { LazyChatMessageContent, preloadChatRenderer } from "@/components/ai/LazyChatMessageContent";
+import { PubChemContextBar } from "@/components/ai/PubChemContextBar";
 import { WELCOME_MESSAGE_ID } from "@/hooks/useAiChat";
 
 export type AiChatPanelVariant = "compact" | "embedded" | "full";
@@ -24,7 +25,10 @@ interface AiChatPanelProps {
     | "scrollRef"
     | "inputRef"
     | "handleKeyDown"
-  >;
+  > &
+    // PubChem compound context (Phase 3). Optional so a panel driven by a partial chat object keeps working: the context
+    // bar is rendered only when the select and clear actions are supplied.
+    Partial<Pick<UseAiChatReturn, "pubchemCid" | "pubchemNotice" | "selectPubChemCid" | "clearPubChemContext">>;
   variant?: AiChatPanelVariant;
   className?: string;
   placeholder?: string;
@@ -54,6 +58,10 @@ export function AiChatPanel({
     scrollRef,
     inputRef,
     handleKeyDown,
+    pubchemCid,
+    pubchemNotice,
+    selectPubChemCid,
+    clearPubChemContext,
   } = chat;
 
   const scrollClass =
@@ -103,6 +111,16 @@ export function AiChatPanel({
         <p className="px-4 pb-1 text-xs text-red-500" role="alert">
           {error}
         </p>
+      )}
+
+      {selectPubChemCid && clearPubChemContext && (
+        <PubChemContextBar
+          cid={pubchemCid ?? null}
+          notice={pubchemNotice ?? false}
+          onSelect={selectPubChemCid}
+          onClear={clearPubChemContext}
+          disabled={loading}
+        />
       )}
 
       <footer className={cn("border-t p-3 flex-shrink-0", ui.borders.divider)}>
