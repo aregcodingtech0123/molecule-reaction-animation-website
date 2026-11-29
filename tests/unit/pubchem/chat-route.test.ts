@@ -380,6 +380,21 @@ describe("failures map to the approved contract, before any reservation", () => 
     expectNothingReservedOrCalled();
   });
 
+  it("T3 amendment: a record of another compound than the selected one is the generic INTERNAL_ERROR 500, no-store, with no reservation and no model call", async () => {
+    pubchem.service.current = serviceWith(() => aspirinCompound({}, { cid: 9999 }));
+    const res = await chat({ messages: MESSAGES, pubchemContext: { cid: 2244 } });
+    const body = await res.json();
+    expect(res.status).toBe(500);
+    expect(body).toEqual({ error: "INTERNAL_ERROR" });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("retry-after")).toBeNull();
+    expect(JSON.stringify(body)).not.toMatch(/9999|2244|cid/);
+    expect(order.events).toEqual(["pubchem-limit", "retrieve"]); // it got as far as retrieval and no further
+    expectNothingReservedOrCalled();
+    expect(console.error).toHaveBeenCalledWith("[api/chat] PubChem record identity check failed", { reason: "cid_mismatch" });
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toMatch(/9999|2244/);
+  });
+
   it("a failed preparation (unusable record) is the generic INTERNAL_ERROR 500 with no reservation and no model call", async () => {
     pubchem.service.current = serviceWith(() => aspirinCompound({}, { provenance: undefined }));
     const res = await chat({ messages: MESSAGES, pubchemContext: { cid: 2244 } });

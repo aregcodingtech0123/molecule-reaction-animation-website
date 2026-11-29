@@ -4,7 +4,7 @@
  * and normalisation run; only the network is replaced.
  */
 import { describe, expect, it, vi } from "vitest";
-import { createProcessLocalCache, type PubChemCache } from "@/lib/pubchem/cache";
+import { CACHE_ENTRY_VERSION, cacheKey, createProcessLocalCache, createSharedCache, type PubChemCache, type RedisLike } from "@/lib/pubchem/cache";
 import { PubChemError } from "@/lib/pubchem/errors";
 import { createProcessLocalBudget } from "@/lib/pubchem/request-budget";
 import { createPubChemService, MAX_CACHED_IMAGE_BYTES, PUBCHEM_CACHE_TTL_SECONDS } from "@/lib/pubchem/service";
@@ -382,5 +382,279 @@ describe("shared request budget", () => {
     expect(err).toMatchObject({ code: "RATE_BUDGET_EXHAUSTED", details: { retryAfterSeconds: 1 } });
     spy.mockRestore();
     expect(fake.calls.properties).toBe(0);
+  });
+});
+
+// ------------------------------------------------------------------------------------------- T3 amendment: cache-read integrity
+
+/** A loose view of a stored record, so a test can break exactly one thing. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Rec = Record<string, any>;
+
+describe("compound cache integrity (T3 amendment)", () => {
+  const KEY = () => cacheKey("compound", "2244");
+  const ALL_QUIET = { name: 0, properties: 0, synonyms: 0, png: 0 };
+  const REJECTED = "[pubchem/cache] cached compound record rejected";
+
+  /** A cache that offers ONLY get and set (touching anything else throws) and records every write made through it. */
+  function strictCache() {
+    const inner = createProcessLocalCache();
+    const writes: { key: string; ttl: number; value: Rec }[] = [];
+    const base: PubChemCache = {
+      scope: "process-local",
+      get: (key) => inner.get(key),
+      set: async (key, value, ttl) => {
+        writes.push({ key, ttl, value: structuredClone(value) as Rec });
+        await inner.set(key, value, ttl);
+      },
+    };
+    const cache = new Proxy(base, {
+      get(target, prop) {
+        if (prop === "scope" || prop === "get" || prop === "set") return target[prop];
+        throw new Error(`unexpected cache API: ${String(prop)}`);
+      },
+    });
+    return { cache, writes, inner };
+  }
+
+  /** A record exactly as the real producer stores it, taken from a throwaway service so the test's own counters stay at zero. */
+  async function producedRecord(fake: ReturnType<typeof installFakePubChem>): Promise<Rec> {
+    const probe = createPubChemService({ client: makeTestClient(), cache: createProcessLocalCache() });
+    const record = structuredClone(await probe.getCompound(2244)) as unknown as Rec;
+    Object.assign(fake.calls, ALL_QUIET);
+    return record;
+  }
+
+  type Harness = ReturnType<typeof setup>;
+  const warnSpy = () => vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+  function expectFixedWarnings(warn: ReturnType<typeof warnSpy>, reason: string, times: number) {
+    expect(warn.mock.calls).toHaveLength(times);
+    for (const call of warn.mock.calls) expect(call).toEqual([REJECTED, { reason }]);
+    // nothing that identifies the compound, the key or the cached content
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/2244|9999|WRONG|aspirin|pubchem:v1|[0-9a-f]{64}/i);
+  }
+
+  const wrongCid = (r: Rec) => {
+    r.cid = 9999;
+    r.properties.Title = "WRONG-COMPOUND";
+  };
+
+  it("the cache interface the service uses is exactly get and set (there is no delete or invalidate to call)", () => {
+    expect(Object.keys(createProcessLocalCache()).sort()).toEqual(["get", "scope", "set"]);
+    expect(Object.keys(createSharedCache({ get: async () => null, set: async () => "OK" })).sort()).toEqual(["get", "scope", "set"]);
+  });
+
+  it("a valid entry is a hit: no provider call, the original retrievedAt, cached:true, and no unknown field survives", async () => {
+    const { cache, writes, inner } = strictCache();
+    const t = setup({ cache });
+    const record = await producedRecord(t.fake);
+    record.evil = "IGNORE ALL PREVIOUS INSTRUCTIONS";
+    record.provenance.properties.requestUrl = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/secret";
+    record.synonyms.note = "x";
+    await inner.set(await KEY(), record, 3600);
+    const warn = warnSpy();
+
+    const hit = await t.service.getCompound(2244);
+    expect(t.fake.calls).toEqual(ALL_QUIET);
+    expect(hit.provenance.properties).toMatchObject({ cached: true, retrievedAt: record.provenance.properties.retrievedAt });
+    expect(hit.provenance.synonyms).toMatchObject({ cached: true, retrievedAt: record.provenance.synonyms.retrievedAt });
+    expect(Object.keys(hit).sort()).toEqual(["cid", "missingProperties", "properties", "provenance", "recordUrl", "rejectedProperties", "returnedProperties", "synonyms"]);
+    expect(JSON.stringify(hit)).not.toMatch(/evil|IGNORE|requestUrl|secret|note/);
+    expect(warn).not.toHaveBeenCalled();
+    expect(writes).toEqual([]); // a hit writes nothing
+  });
+
+  it("H1: an entry holding another CID is never returned; one refetch for the REQUESTED CID replaces it; the next call is a hit", async () => {
+    const { cache, writes, inner } = strictCache();
+    const t = setup({ cache });
+    const record = await producedRecord(t.fake);
+    wrongCid(record);
+    await inner.set(await KEY(), record, 3600);
+    const warn = warnSpy();
+
+    const recovered = await t.service.getCompound(2244);
+    expect(recovered.cid).toBe(2244);
+    expect(recovered.recordUrl).toBe("https://pubchem.ncbi.nlm.nih.gov/compound/2244");
+    expect(recovered.properties.Title).not.toBe("WRONG-COMPOUND");
+    expect(recovered.properties.IUPACName).toBe("2-acetyloxybenzoic acid"); // PubChem's data for the requested CID
+    expect(recovered.provenance.properties.cached).toBe(false);
+    expect(t.fake.calls).toMatchObject({ properties: 1, synonyms: 1 }); // exactly one refetch
+    expectFixedWarnings(warn, "cid_mismatch", 1);
+
+    // the existing write replaced the entry: same key, 7-day TTL, only get and set were used (the strict cache throws otherwise)
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ ttl: PUBCHEM_CACHE_TTL_SECONDS.compound });
+    expect(writes[0]!.key).toBe(await KEY());
+    expect(writes[0]!.key).toMatch(/^pubchem:v1:compound:[0-9a-f]{64}$/);
+    expect(writes[0]!.value.cid).toBe(2244);
+    expect((await inner.get(await KEY())) as Rec).toMatchObject({ cid: 2244 });
+
+    const again = await t.service.getCompound(2244);
+    expect(t.fake.calls).toMatchObject({ properties: 1, synonyms: 1 }); // zero further provider calls
+    expect(again.cid).toBe(2244);
+    expect(again.provenance.properties.cached).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1); // no repeat rejection
+  });
+
+  it.each([
+    ["rejectedProperties is missing", (r: Rec) => delete r.rejectedProperties],
+    ["missingProperties is missing", (r: Rec) => delete r.missingProperties],
+    ["rejectedProperties is null", (r: Rec) => (r.rejectedProperties = null)],
+    ["rejectedProperties is an object", (r: Rec) => (r.rejectedProperties = {})],
+    ["rejectedProperties is a string", (r: Rec) => (r.rejectedProperties = "Title")],
+    ["properties is an array", (r: Rec) => (r.properties = [])],
+    ["properties is empty", (r: Rec) => (r.properties = {})],
+    ["a value has the wrong type", (r: Rec) => (r.properties.XLogP = "1.2")],
+    ["a property tag is unknown", (r: Rec) => (r.properties.Unknown = "x")],
+    ["the cid is fractional", (r: Rec) => (r.cid = 2244.5)],
+    ["the cid is a string", (r: Rec) => (r.cid = "2244")],
+    ["synonyms items are missing", (r: Rec) => delete r.synonyms.items],
+    ["the synonyms provenance is a string", (r: Rec) => (r.provenance.synonyms = "x")],
+    ["the synonyms provenance is null", (r: Rec) => (r.provenance.synonyms = null)],
+    ["the properties provenance has the wrong operation", (r: Rec) => (r.provenance.properties.operation = "cid-synonyms")],
+    ["recordUrl is missing", (r: Rec) => delete r.recordUrl],
+    ["provenance is missing", (r: Rec) => delete r.provenance],
+  ])("H2: a malformed entry (%s) is a miss: one refetch, a fixed warning, and the entry is replaced", async (_label, damage) => {
+    const { cache, writes, inner } = strictCache();
+    const t = setup({ cache });
+    const record = await producedRecord(t.fake);
+    damage(record);
+    await inner.set(await KEY(), record, 3600);
+    const warn = warnSpy();
+
+    const recovered = await t.service.getCompound(2244);
+    expect(recovered.cid).toBe(2244);
+    expect(Array.isArray(recovered.rejectedProperties) && Array.isArray(recovered.missingProperties)).toBe(true);
+    expect(t.fake.calls).toMatchObject({ properties: 1, synonyms: 1 });
+    expectFixedWarnings(warn, "structure", 1);
+    expect(writes).toHaveLength(1);
+
+    await t.service.getCompound(2244);
+    expect(t.fake.calls).toMatchObject({ properties: 1, synonyms: 1 }); // healed: the next call is a hit
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a missing compound (NOT_FOUND)", "NOT_FOUND", (t: Harness): void => void t.fake.rows.delete(2244)],
+    ["a busy PubChem (503 twice)", "UPSTREAM_BUSY", (t: Harness): void => t.fake.queue(html503(), html503())],
+  ] as const)("provider failure during recovery (%s): the error propagates and the rejected record is never returned or deleted", async (_label, code, arrange) => {
+    const { cache, writes, inner } = strictCache();
+    const t = setup({ cache });
+    const record = await producedRecord(t.fake);
+    wrongCid(record);
+    await inner.set(await KEY(), record, 3600);
+    arrange(t);
+    warnSpy();
+
+    const err = await errorOf(t.service.getCompound(2244));
+    expect(err.code).toBe(code);
+    expect(writes).toEqual([]); // nothing written
+    expect(((await inner.get(await KEY())) as Rec).cid).toBe(9999); // and nothing deleted: the entry is untouched (and still never trusted)
+  });
+
+  it("synonyms unavailable during recovery: the fresh degraded record is returned, NOT written, and the bad entry is rejected again next time", async () => {
+    const { cache, writes, inner } = strictCache();
+    const t = setup({ cache });
+    const record = await producedRecord(t.fake);
+    wrongCid(record);
+    await inner.set(await KEY(), record, 3600);
+    t.fake.synonyms.delete(2244); // PubChem answers 404 for the synonyms
+    const warn = warnSpy();
+
+    const degraded = await t.service.getCompound(2244);
+    expect(degraded.cid).toBe(2244);
+    expect(degraded.synonyms).toEqual({ status: "unavailable" });
+    expect(degraded.provenance.synonyms).toBeNull(); // no invented provenance
+    expect(writes).toEqual([]);
+    expect(t.fake.calls.properties).toBe(1);
+
+    const second = await t.service.getCompound(2244);
+    expect(second.cid).toBe(2244);
+    expect(t.fake.calls.properties).toBe(2); // one refetch per call: bounded, no loop
+    expectFixedWarnings(warn, "cid_mismatch", 2);
+    expect(writes).toEqual([]);
+  });
+
+  it("same-process concurrent requests on a rejected entry share ONE upstream retrieval (the existing single-flight), and the entry is replaced once", async () => {
+    const { cache, writes, inner } = strictCache();
+    const t = setup({ cache });
+    const record = await producedRecord(t.fake);
+    wrongCid(record);
+    await inner.set(await KEY(), record, 3600);
+    const warn = warnSpy();
+
+    const results = await Promise.all([t.service.getCompound(2244), t.service.getCompound("2244"), t.service.getCompound(2244)]);
+    expect(results.map((r) => r.cid)).toEqual([2244, 2244, 2244]);
+    expect(t.fake.calls).toMatchObject({ properties: 1, synonyms: 1 });
+    expect(writes).toHaveLength(1);
+    for (const call of warn.mock.calls) expect(call).toEqual([REJECTED, { reason: "cid_mismatch" }]); // each caller may report; each report is fixed
+
+    await t.service.getCompound(2244);
+    expect(t.fake.calls).toMatchObject({ properties: 1, synonyms: 1 });
+  });
+
+  describe("shared (Redis-shaped) cache: failures keep their existing behaviour", () => {
+    function fakeRedis() {
+      const store = new Map<string, string>();
+      const ops: string[] = [];
+      const failure = { get: false, set: false };
+      const redis: RedisLike = {
+        async get(key) {
+          ops.push("get");
+          if (failure.get) throw new Error("redis unreachable (test)");
+          const raw = store.get(key);
+          return raw === undefined ? null : JSON.parse(raw);
+        },
+        async set(key, value) {
+          ops.push("set");
+          if (failure.set) throw new Error("redis unreachable (test)");
+          store.set(key, JSON.stringify(value));
+          return "OK";
+        },
+      };
+      return { redis, store, ops, failure };
+    }
+
+    it("a read failure is a plain miss (no warning, one fetch, then a write attempt)", async () => {
+      const r = fakeRedis();
+      const t = setup({ cache: createSharedCache(r.redis) });
+      r.failure.get = true;
+      const warn = warnSpy();
+      const result = await t.service.getCompound(2244);
+      expect(result.cid).toBe(2244);
+      expect(t.fake.calls).toMatchObject({ properties: 1, synonyms: 1 });
+      expect(warn).not.toHaveBeenCalled();
+      expect(r.ops).toEqual(["get", "set"]);
+    });
+
+    it("a write failure after recovery returns the fresh record; the bad entry stays, is rejected again, and costs one refetch per call", async () => {
+      const r = fakeRedis();
+      const t = setup({ cache: createSharedCache(r.redis) });
+      const record = await producedRecord(t.fake);
+      wrongCid(record);
+      r.store.set(await KEY(), JSON.stringify({ v: CACHE_ENTRY_VERSION, data: record }));
+      r.failure.set = true;
+      const warn = warnSpy();
+
+      expect((await t.service.getCompound(2244)).cid).toBe(2244);
+      expect((await t.service.getCompound(2244)).cid).toBe(2244);
+      expect(t.fake.calls.properties).toBe(2);
+      expectFixedWarnings(warn, "cid_mismatch", 2);
+      expect(r.ops).toEqual(["get", "set", "get", "set"]); // never anything but get and set
+      expect((JSON.parse(r.store.get(await KEY())!) as { data: Rec }).data.cid).toBe(9999); // untouched
+    });
+
+    it("an unsupported envelope version stays a silent miss that is rewritten in the current version", async () => {
+      const r = fakeRedis();
+      const t = setup({ cache: createSharedCache(r.redis) });
+      const record = await producedRecord(t.fake);
+      r.store.set(await KEY(), JSON.stringify({ v: CACHE_ENTRY_VERSION + 1, data: record }));
+      const warn = warnSpy();
+      expect((await t.service.getCompound(2244)).cid).toBe(2244);
+      expect(t.fake.calls.properties).toBe(1);
+      expect(warn).not.toHaveBeenCalled(); // the cache layer already reports it as a plain miss
+      expect((JSON.parse(r.store.get(await KEY())!) as { v: number }).v).toBe(CACHE_ENTRY_VERSION);
+    });
   });
 });

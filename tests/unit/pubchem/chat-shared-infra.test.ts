@@ -30,7 +30,7 @@ import {
   type SharedWindowLimiter,
 } from "@/lib/rateLimit/pubchemLimiter";
 import { ASPIRIN_PROPERTIES } from "../../fixtures/pubchem/responses";
-import { installFakePubChem, makeTestClient, onlyPubChemWasContacted } from "../../support/fake-pubchem";
+import { html503, installFakePubChem, makeTestClient, onlyPubChemWasContacted } from "../../support/fake-pubchem";
 import { signTestSessionToken, TEST_JWT_SECRET } from "../../support/session-jwt";
 
 const billing = vi.hoisted(() => ({
@@ -473,5 +473,145 @@ describe("shared cache + shared limiter + global budget, together, through /api/
     expect(s.getCompound).toHaveBeenCalledTimes(2);
     expect(billing.consumeCreditsForOperation).toHaveBeenCalledTimes(3); // all three chats were reserved and answered normally
     expect(onlyPubChemWasContacted()).toBe(true);
+  });
+});
+
+// ------------------------------------------------------------------------- T3 amendment: poisoned entries, real route, fake Redis
+
+/** A loose view of a stored record, so a test can break exactly one thing. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Loose = Record<string, any>;
+
+describe("poisoned shared-cache entries through /api/chat (T3 amendment)", () => {
+  const REJECTED = "[pubchem/cache] cached compound record rejected";
+
+  /** Runs one ordinary request so the cache holds a record exactly as the producer writes it, then forgets that request. */
+  async function primed(s: ReturnType<typeof sharedStack>) {
+    expect((await withContext(nextUser())).status).toBe(200);
+    const key = await COMPOUND_KEY();
+    const stored = JSON.parse(s.redis.store.get(key)!) as { v: number; data: Loose };
+    Object.assign(s.fake.calls, { name: 0, properties: 0, synonyms: 0, png: 0 });
+    s.redis.ops.length = 0;
+    s.check.mockClear();
+    billing.consumeCreditsForOperation.mockClear();
+    billing.settleOperation.mockClear();
+    genai.generateContent.mockClear();
+    vi.mocked(console.warn).mockClear();
+    return { key, stored };
+  }
+
+  const cacheWarnings = () => vi.mocked(console.warn).mock.calls.filter((call) => String(call[0]).startsWith("[pubchem/cache]"));
+
+  /** The JSON object inside the PubChem context turn that was sent to the (mocked) model. */
+  function sentContext(): Loose {
+    const arg = genai.generateContent.mock.calls[0]![0] as { contents: { parts: { text: string }[] }[] };
+    const turn = arg.contents.map((c) => c.parts[0]!.text).find((text) => text.startsWith("<pubchem-context-start"));
+    if (!turn) throw new Error("no PubChem context turn was sent");
+    return JSON.parse(turn.replace(/^<pubchem-context-start[^>]*>/, "").replace(/<pubchem-context-end[^>]*>$/, "")) as Loose;
+  }
+
+  it("H1: an entry holding another CID is never used: the request is answered from a refetch of the REQUESTED CID", async () => {
+    const s = sharedStack();
+    const { key, stored } = await primed(s);
+    stored.data.cid = 9999;
+    stored.data.properties.Title = "WRONG-COMPOUND";
+    s.redis.store.set(key, JSON.stringify(stored));
+
+    const res = await withContext(nextUser());
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.pubchemContext).toMatchObject({ cid: 2244, cached: false });
+
+    // the model saw the requested compound only
+    const context = sentContext();
+    expect(context.cid).toBe(2244);
+    expect(JSON.stringify(genai.generateContent.mock.calls)).not.toMatch(/WRONG-COMPOUND|9999/);
+
+    // one refetch; the existing write replaced the entry (same key, current envelope, 7-day TTL); only get and set were used
+    expect(s.fake.calls).toMatchObject({ properties: 1, synonyms: 1 });
+    expect(s.redis.ops).toEqual([{ op: "get", key }, { op: "set", key, ex: PUBCHEM_CACHE_TTL_SECONDS.compound }]);
+    const after = JSON.parse(s.redis.store.get(key)!) as { v: number; data: Loose };
+    expect(after.v).toBe(CACHE_ENTRY_VERSION);
+    expect(after.data.cid).toBe(2244);
+
+    // reservation happened once, after the PubChem work; the warning is the fixed one
+    expect(billing.consumeCreditsForOperation).toHaveBeenCalledTimes(1);
+    expect(cacheWarnings()).toEqual([[REJECTED, { reason: "cid_mismatch" }]]);
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toMatch(/2244|9999|WRONG|pubchem:v1/);
+
+    // and the next request is a normal hit
+    const next = await (await withContext(nextUser())).json();
+    expect(next.pubchemContext).toMatchObject({ cid: 2244, cached: true });
+    expect(s.fake.calls).toMatchObject({ properties: 1, synonyms: 1 });
+    expect(cacheWarnings()).toHaveLength(1);
+  });
+
+  it.each([
+    ["rejectedProperties is missing", (d: Loose) => delete d.rejectedProperties],
+    ["missingProperties is missing", (d: Loose) => delete d.missingProperties],
+    ["rejectedProperties is not an array", (d: Loose) => (d.rejectedProperties = {})],
+    ["properties is an array", (d: Loose) => (d.properties = [])],
+    ["a classification list names an unknown tag", (d: Loose) => d.missingProperties.push("NotATag")],
+    ["the provenance is junk", (d: Loose) => (d.provenance = { properties: "x", synonyms: "y" })],
+  ])("H2: a malformed entry (%s) recovers with a normal 200 — never the cache-hit-to-500 failure", async (_label, damage) => {
+    const s = sharedStack();
+    const { key, stored } = await primed(s);
+    damage(stored.data);
+    s.redis.store.set(key, JSON.stringify(stored));
+
+    const res = await withContext(nextUser());
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.pubchemContext).toMatchObject({ cid: 2244, cached: false });
+    expect(sentContext().cid).toBe(2244);
+    expect(s.fake.calls).toMatchObject({ properties: 1, synonyms: 1 });
+    expect(s.redis.ops.map((o) => o.op)).toEqual(["get", "set"]);
+    expect(cacheWarnings()).toEqual([[REJECTED, { reason: "structure" }]]);
+    expect((JSON.parse(s.redis.store.get(key)!) as { data: Loose }).data.cid).toBe(2244);
+
+    expect((await (await withContext(nextUser())).json()).pubchemContext.cached).toBe(true); // healed
+  });
+
+  it.each([
+    ["the compound is unknown (404)", (s: ReturnType<typeof sharedStack>) => void s.fake.rows.delete(2244), 404, { error: "PUBCHEM_COMPOUND_NOT_FOUND" }],
+    ["PubChem is busy (503, twice)", (s: ReturnType<typeof sharedStack>) => s.fake.queue(html503(), html503()), 503, { error: "PUBCHEM_CONTEXT_UNAVAILABLE", retryAfter: 10 }],
+  ])("provider failure after a poisoned entry (%s): the mapped error, no reservation, no model call, and the entry is neither used nor changed", async (_label, arrange, status, expected) => {
+    const s = sharedStack();
+    const { key, stored } = await primed(s);
+    stored.data.cid = 9999;
+    stored.data.properties.Title = "WRONG-COMPOUND";
+    const poisoned = JSON.stringify(stored);
+    s.redis.store.set(key, poisoned);
+    arrange(s);
+
+    const res = await withContext(nextUser());
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual(expected);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expectNothingReservedOrSent();
+    expect(s.redis.ops.map((o) => o.op)).toEqual(["get"]); // no write, and no other command exists to be sent
+    expect(s.redis.store.get(key)).toBe(poisoned);
+    expect(cacheWarnings()).toEqual([[REJECTED, { reason: "cid_mismatch" }]]);
+  });
+
+  it("a valid entry is still a plain hit: no warning, no upstream request, no write, original retrievedAt", async () => {
+    const s = sharedStack();
+    const { key, stored } = await primed(s);
+    const res = await withContext(nextUser());
+    expect(res.status).toBe(200);
+    expect((await res.json()).pubchemContext).toMatchObject({ cid: 2244, cached: true, retrievedAt: stored.data.provenance.properties.retrievedAt });
+    expect(s.fake.calls).toEqual({ name: 0, properties: 0, synonyms: 0, png: 0 });
+    expect(s.redis.ops).toEqual([{ op: "get", key }]);
+    expect(cacheWarnings()).toEqual([]);
+  });
+
+  it("a poisoned entry still costs the user one lookup unit, exactly like any other request (the limiter is not bypassed)", async () => {
+    const s = sharedStack();
+    const { key, stored } = await primed(s);
+    stored.data.cid = 9999;
+    s.redis.store.set(key, JSON.stringify(stored));
+    const user = nextUser();
+    expect((await withContext(user)).status).toBe(200);
+    expect(s.check.mock.calls).toEqual([["lookup", user]]);
   });
 });

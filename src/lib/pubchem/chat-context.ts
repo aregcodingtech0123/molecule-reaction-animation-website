@@ -102,6 +102,13 @@ export async function resolvePubChemChatContext(
       return mapRetrievalFailure(err);
     }
 
+    // Defence in depth (T3 amendment): whatever the service returned must be the compound the user selected. Before any
+    // preparation, composition or reservation; a fixed reason code only (never the CID, the record or the user).
+    if (compound.cid !== parsed.cid) {
+      console.error("[api/chat] PubChem record identity check failed", { reason: "cid_mismatch" });
+      return failure(500, "INTERNAL_ERROR");
+    }
+
     const prepared = preparePubChemContext(compound);
     if (prepared.kind === "failed") return failure(500, "INTERNAL_ERROR");
     if (prepared.kind === "not_useful") return { kind: "ordinary", systemInstruction, contents: [...contents] };

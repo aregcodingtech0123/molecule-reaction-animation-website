@@ -146,7 +146,7 @@ T2 (recorded in its own section further below) and do not close T4–T9 (§12; T
 | ID | Topic | Approved option |
 | --- | --- | --- |
 | T1 | SMILES property mapping | **A — Current PubChem SMILES property mapping** |
-| T3 | `getCompound` and shared-cache behaviour | **A — Preserve existing behaviour; separate Gemini-only projection** |
+| T3 | `getCompound` and shared-cache behaviour | **A — Preserve existing behaviour; separate Gemini-only projection.** Cache key, envelope, TTL and write path preserved; cache-read validation amended 2026-11-29 (see the T3 amendment) |
 | — | Degraded synonym behaviour | **A — Permit context construction when core properties succeed but synonym retrieval fails** |
 
 ### T1 — SMILES property mapping · approved option A
@@ -183,11 +183,13 @@ been shown on real data here. How the two values are *labelled* inside the conte
 
 ### T3 — `getCompound` and the shared cache · approved option A
 
-**Decision.** The existing service and cache behaviour is preserved, and Gemini context is built by a separate projection:
+**Decision.** The existing service and cache behaviour is preserved (cache key, envelope, TTL and write path; the read-side validation of
+cached compound records was amended on 2026-11-29, see the T3 amendment below), and Gemini context is built by a separate projection:
 
-- The existing `getCompound` behaviour is **unchanged**.
+- The existing `getCompound` behaviour is **unchanged** (except for the read-side cache validation recorded in the T3 amendment below).
 - The existing Phase 2 detail endpoint and its response contract are **unchanged**.
-- The existing cache key, cache envelope, cache semantics and seven-day TTL are **unchanged**.
+- The existing cache key, cache envelope, cache semantics and seven-day TTL are **unchanged**, and so is the cache write path (what is
+  validated when a cached record is **read** is amended: see the T3 amendment below).
 - A **separate server-side, Gemini-only projection** is built from the validated compound detail record. It contains **only** the
   approved D4 allowlist (with the T1 mapping). Synonyms are **never** included in Gemini context.
 - Original source values, types and provenance are preserved, including the original `retrievedAt` and the cached/fresh indicator.
@@ -195,6 +197,42 @@ been shown on real data here. How the two values are *labelled* inside the conte
 - **No new cache key and no separate core-property cache** is introduced under this decision.
 
 The projection's module, name and exact output shape are implementation details that are not decided here.
+
+### T3 amendment — cache-read validation (approved 2026-11-29)
+
+**Decision.** `getCompound` validates every compound entry it reads from the cache before using it (findings H1 and H2 of the
+Phase 3 end-to-end verification: a cached record for another CID, and a shape-valid but malformed cached record, were both accepted).
+This amends T3 narrowly. The cache key, cache envelope, `CACHE_ENTRY_VERSION`, the seven-day TTL, the cache **write path** and the stored
+value shape are **unchanged**; the Phase 2 detail endpoint's response contract is unchanged.
+
+- **Identity.** A cached record is used only if its `cid` is a CID (a whole number from 1 to 2,147,483,647) and equals the requested CID.
+  A valid but different CID is rejected as `cid_mismatch`; every other defect is rejected as `structure`.
+- **Producer contract.** The record must have the shape `getCompound` itself writes: the record URL of that CID; `properties` holding only
+  known PubChem tags with values that satisfy the normaliser's own per-value rule (the same `acceptValue`); the three tag lists
+  (`returnedProperties`, `missingProperties`, `rejectedProperties`) as arrays of known, distinct, non-overlapping tags, with
+  `returnedProperties` exactly the stored properties and at least one tag returned or rejected; synonyms with `status: "ok"` and the
+  normaliser's limits (at most 20 distinct, trimmed items of 1–300 characters, `totalAvailable` at least the item count, `truncated`
+  consistent with it); and provenance equal to the producer's constants (`source`, `publisher`, the lookup's `operation` and `endpoint`,
+  `recordUrls` equal to that CID's record page, an ISO `retrievedAt` as `toISOString()` writes it, a boolean `cached`) for both lookups.
+  Partial property sets remain valid: the three lists need not cover all 18 tags. No Unicode, control-character or instruction-like-text
+  check is added; that stays with the existing normalisation and the Gemini builder.
+- **Allowlist projection.** The accepted record is rebuilt from an explicit allowlist, never the cached object. Unknown object keys
+  (top level, provenance, synonyms) are dropped; an unknown property or tag name rejects the record. Nothing is repaired or invented.
+- **Recovery.** A rejected entry is a cache **miss**: one refetch through the existing flow for the requested CID, and the existing cache
+  write on a cacheable success. There is **no** delete and no other invalidation mechanism, no new retry, and the rejected record is never
+  returned, also not when the refetch fails (the provider error propagates as for any miss). A degraded record (synonyms unavailable) is
+  still not cached, so a rejected entry can remain until it is overwritten or expires; each request then repeats the refetch, within
+  D5 and the degraded-synonym consequences below. Each process still has its own single-flight; there is no distributed single-flight, so
+  separate instances may each refetch once.
+- **Logging.** A rejection logs only `[pubchem/cache] cached compound record rejected` with `{ reason }`, the reason being `cid_mismatch`
+  or `structure`. No CID, cache key, cached value, provider payload or per-field detail is logged.
+- **Defence in depth in chat.** `resolvePubChemChatContext` refuses, with the generic `INTERNAL_ERROR` 500 and `Cache-Control: no-store`
+  before any preparation or credit reservation, a record whose `cid` differs from the selected CID (log: reason `cid_mismatch` only).
+- **Not covered.** The search and image caches are excluded and remain a separate backlog item.
+
+This supersedes only the statements that `getCompound` and the service's cache-read behaviour are unchanged. It does not alter the
+degraded-synonym decision, D2, D5 or any other approved Phase 3 decision. *Design approval and its implementation record; not an
+approval of deployment.*
 
 ### Degraded synonym behaviour · approved option A
 
@@ -204,8 +242,8 @@ record (synonyms `unavailable`) and **does not cache** it. The approved Phase 3 
 - If core compound properties were retrieved and validated, Gemini context **may be constructed from the degraded record**. A
   synonym failure on its own **must not block** context construction.
 - Synonyms stay excluded from the projection, as always.
-- The service's cache-write and cache-read behaviour is **not changed**, and the degraded record is **not cached** because of this
-  decision.
+- The service's cache-write and cache-read behaviour is **not changed by this decision** (the separate read-side validation is in the
+  T3 amendment above), and the degraded record is **not cached** because of this decision.
 - If **core-property** retrieval or validation fails, no context is built and **D2 applies unchanged**: a typed failure before
   credit reservation, no Gemini call, no charge. D2 is **not** reinterpreted as requiring successful synonym retrieval.
 
@@ -224,7 +262,8 @@ record (synonyms `unavailable`) and **does not cache** it. The approved Phase 3 
 The future tests would need to show, at least: the projection never contains synonyms even when synonyms are present; the two
 SMILES fields stay separate when equal and independent when one is missing; a degraded record still yields a context; a core
 failure yields the D2 behaviour with no reservation; cached and fresh indicators and the original `retrievedAt` are carried
-correctly; and the Phase 2 detail route and cache behaviour are unchanged.
+correctly; and the Phase 2 detail route, the cache key, envelope, TTL and write path are unchanged (the read-side validation of cached
+compound records is amended: see the T3 amendment above).
 
 *Design approvals only — not implementation authorization, and not a statement that Phase 3 is implementation-ready.*
 
@@ -771,8 +810,9 @@ authentication, cache or network, and it logs nothing. **It is not called from a
 `withheld`, each listing field names in the same T2-C order. Source property names stay server-side, and source types are kept
 (`molecularWeight` stays a string). Serialization is compact standard `JSON.stringify`.
 
-**Classification, once per field, in this order.** (1) Phase 2 `missing` / `rejected`; because cached records are not
-re-validated per value, a value of the wrong type or over 10,000 characters is `rejected` and a blank string is `missing`
+**Classification, once per field, in this order.** (1) Phase 2 `missing` / `rejected`; because this builder does not rely on
+the cache's own validation (cached compound records are validated on read as of the T3 amendment, and the builder keeps its own checks as
+defence in depth), a value of the wrong type or over 10,000 characters is `rejected` and a blank string is `missing`
 (mirroring Phase 2; Phase 2 itself is unchanged). (2) Ill-formed Unicode → `rejected`, reported by the detector before any
 other check. (3) The detector's instruction-like match; any `Cc` control character (TAB, LF, CR included); U+202A–U+202E,
 U+2066–U+2069, U+200E, U+200F, U+061C; and a collision, in the serialized value and case-insensitively, with the request id or
@@ -1472,7 +1512,7 @@ Browser ── POST /api/chat {messages, pubchemContext:{cid}} ──► chat ro
   3  [Approved D5] PubChem per-user lookup limit (shared bucket), before any retrieval
         limited → 429 PUBCHEM_RATE_LIMITED (+ retryAfter / Retry-After); nothing reserved      (Approved T4-D)
         limiter unavailable → 503 PUBCHEM_CONTEXT_UNAVAILABLE; nothing reserved                (Approved T4-E)
-  4  existing getCompound(cid), unchanged (Approved T3)  ── cache hit, or Phase 1 client → PubChem (budget, deadline, caps)
+  4  existing getCompound(cid) (Approved T3; a cache hit is validated on read, see the T3 amendment)  ── cache hit, or Phase 1 client → PubChem (budget, deadline, caps)
         unknown CID → 404 PUBCHEM_COMPOUND_NOT_FOUND, nothing reserved                         (Approved T4-C)
         core-property failure → 502/503/504 PUBCHEM_CONTEXT_UNAVAILABLE, nothing reserved      (approved D2, T4-E)
         unexpected internal exception → 500 INTERNAL_ERROR, nothing reserved                   (Approved T4-F)
@@ -1570,7 +1610,8 @@ database constraints and a migration, under separate database authorization. Non
   [T2 owner decisions](#technical-decision-resolution-t2--compound-context-serialization).
 - **Consequences of the approved T1/T3 and degraded-synonym decisions** are listed in the
   [technical decision resolution](#technical-decision-resolution-t1-t3-degraded-synonym-behavior) (no synonyms in the projection;
-  the two SMILES fields separate; degraded record still yields context; Phase 2 route and cache behaviour unchanged).
+  the two SMILES fields separate; degraded record still yields context; Phase 2 route, cache key, envelope, TTL and write path unchanged;
+  cache-read validation amended, see the T3 amendment).
 - **Billing isolation against database state:** ledger, balances and holds unchanged on every context-failure path.
 - **Regression:** the whole existing `chat.*` suites and the service's billing suites unchanged and green; `check:config` unaffected.
 - **E2E:** one journey from the compound page to a context answer with the model stubbed.
@@ -1631,7 +1672,7 @@ document. Resolving T1, T2, T3 and T4 does not close any other row.
 | T1 | SMILES naming: "Canonical SMILES" → `ConnectivitySMILES`, "Isomeric SMILES" → `SMILES`, both kept separate | **Resolved (design approval, 2026-11-28)** |
 | T2 | Compound-context serialization contract: JSON object from a server-owned fixed field list (T2-A), D4 semantic camelCase keys with source names kept server-side (T2-B), exact D4 order (T2-C), distinct `missing` / `rejected` / `withheld` (T2-D), no silent value modification (T2-E), source-type preservation (T2-F), provenance primarily in metadata (T2-G) | **Resolved (`OWNER APPROVED — DESIGN ONLY`, 2026-11-28).** See the T2 section; it does not decide the residual items in the next row |
 | T2 residual | Items T2 leaves open: placement of the block in the Gemini request; delimiter and framing details (including id generation and checking); character-policy implementation details; per-field and total context-size limits; the field-dropping priority list (separate from the serialization order); the layout of the three categories inside the block (since decided: the trailing `_fieldStatus` object); whether `source`, `retrievedAt` or `cached` is included in the block (a future owner decision; none is sent by implication); prompt wording | **Owner decisions recorded — design only (2026-11-28)** for placement, character safety, delimiter/framing, size and priority, provenance exclusion and the direction of the wording (see the T5 section). **Still open:** the details listed under "Unresolved after this record" there. T6–T9 are unchanged |
-| T3 | Retrieval path: keep `getCompound`, the Phase 2 endpoint, and the cache unchanged; build a separate Gemini-only projection; tolerate a degraded (synonyms-unavailable, uncached) record | **Resolved (design approval, 2026-11-28).** Accepted consequence: repeated upstream calls and latency during persistent synonym failures, inside D5's limits |
+| T3 | Retrieval path: keep `getCompound`, the Phase 2 endpoint, and the cache key, envelope, TTL and write path unchanged (read-side validation of cached records amended 2026-11-29, see the T3 amendment); build a separate Gemini-only projection; tolerate a degraded (synonyms-unavailable, uncached) record | **Resolved (design approval, 2026-11-28).** Accepted consequence: repeated upstream calls and latency during persistent synonym failures, inside D5's limits |
 | T4 | Error contract of a context request: `INVALID_CONTEXT` 400 (T4-A), `INVALID_CID` 400 (T4-B), `PUBCHEM_COMPOUND_NOT_FOUND` 404 (T4-C), `PUBCHEM_RATE_LIMITED` 429 for the D5 refusal (T4-D), `PUBCHEM_CONTEXT_UNAVAILABLE` 502/503/504 by failure class (T4-E), `INTERNAL_ERROR` 500 (T4-F); envelope `{error, retryAfter?}` with no `message` (T4-G); integer retry hints matching `Retry-After`, upstream duration else 10 s fallback, approximate not guaranteed, fallback only for 503 busy/throttle and 503 budget-exhausted (T4-H, Option A and eligibility clarification); no correlation id (T4-I); CID as a JSON number (T4-J); all before reservation | **Resolved (`OWNER APPROVED — DESIGN ONLY`, 2026-11-28); documentation updated; implementation not authorized.** See the T4 section, including the items it leaves open (client wording, T7; deadline and cache-hit counting, T6) |
 | T5 | Prompt wording, delimiter format, the context size cap and the token estimate | **Owner decisions recorded — design only (2026-11-28):** 8,000-character cap, approved markers and 32-hex id, no token estimation in the MVP, final preamble wording approved (not implemented or tested), `pubchemContext.fieldStatus` metadata contract, UI notice, top-level optional response envelope placement and camelCase field-name vocabulary approved (not implemented). Instruction-like detection, the pure context builder and the request-composition helper (with the preamble constant) implemented as standalone modules; MVP defaults (one context per request, minimum useful context) adopted; an eight-compound real sample fits the cap (max 2,034) with no false positive; offline SDK serialization verified. None is wired in: the D8 assessment passed with conditions but integration is not yet authorized. **Open:** live Gemini verification and the remaining items under "Unresolved after this record". See the T5 section |
 | T6 | Retrieval deadline and attempt policy on the chat path; whether a cache hit also draws from the lookup bucket (the Phase 2 routes count every request) | **Resolved and implemented (2026-11-28):** a cache hit consumes one per-user lookup unit; the global 4/s budget applies only to real upstream requests; the existing Phase 1 deadline and retry are reused. See "Chat integration — implemented" |

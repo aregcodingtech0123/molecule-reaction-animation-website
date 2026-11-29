@@ -5,6 +5,7 @@ import type {
   SearchResponse,
 } from "./api-types";
 import { cacheKey, resolvePubChemCache, type PubChemCache } from "./cache";
+import { parseCachedCompoundDetail } from "./cache-record";
 import { getPubChemClient, type PubChemClient } from "./client";
 import { PUBCHEM_LIMITS, pubchemRecordUrl } from "./constants";
 import { PubChemError } from "./errors";
@@ -76,18 +77,6 @@ function isSearchResponse(value: unknown): value is SearchResponse {
     Array.isArray(v.results) &&
     typeof v.totalMatches === "number" &&
     isProvenance(v.provenance?.nameSearch) &&
-    isProvenance(v.provenance?.properties)
-  );
-}
-
-function isCompoundDetail(value: unknown): value is CompoundDetailResponse {
-  const v = value as Partial<CompoundDetailResponse> | null;
-  return (
-    !!v &&
-    typeof v.cid === "number" &&
-    typeof v.properties === "object" &&
-    v.properties !== null &&
-    v.synonyms?.status === "ok" &&
     isProvenance(v.provenance?.properties)
   );
 }
@@ -188,14 +177,22 @@ export function createPubChemService({ client, cache }: PubChemServiceOptions): 
       const cid = validCid(input);
       const key = await cacheKey("compound", String(cid));
       const hit = await cache.get(key);
-      if (isCompoundDetail(hit)) {
-        return {
-          ...hit,
-          provenance: {
-            properties: asCached(hit.provenance.properties),
-            synonyms: hit.provenance.synonyms ? asCached(hit.provenance.synonyms) : null,
-          },
-        };
+      if (hit !== null) {
+        // T3 amendment: a cached record is used only if it is THIS compound's record and has the shape the producer writes
+        // (./cache-record.ts); what is returned is rebuilt from an allowlist, never the cached object. Anything else is a miss:
+        // one refetch through the flow below, and its existing write replaces the entry. Nothing is deleted. Fixed reason only.
+        const parsed = parseCachedCompoundDetail(hit, cid);
+        if (parsed.ok) {
+          const record = parsed.value;
+          return {
+            ...record,
+            provenance: {
+              properties: asCached(record.provenance.properties),
+              synonyms: record.provenance.synonyms ? asCached(record.provenance.synonyms) : null,
+            },
+          };
+        }
+        console.warn("[pubchem/cache] cached compound record rejected", { reason: parsed.reason });
       }
 
       return once(key, async () => {

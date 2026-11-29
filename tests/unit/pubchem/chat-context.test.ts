@@ -107,3 +107,44 @@ describe("pubchemChatFailureResponse", () => {
     expect(res.headers.get("retry-after")).toBe("12");
   });
 });
+
+describe("resolvePubChemChatContext: the record must be the selected compound (T3 amendment)", () => {
+  it("a record of another CID is the generic INTERNAL_ERROR: one limiter unit, one retrieval, nothing composed, a fixed log only", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const d = deps(vi.fn(async () => compound({ cid: 9999 }) as never));
+    const contents = conversation();
+    const snapshot = structuredClone(contents);
+    const r = await resolvePubChemChatContext({ selector: { cid: 2244 }, userId: "user-secret-id", systemInstruction: "SYS", contents }, d);
+    expect(r).toEqual({ kind: "failure", failure: { status: 500, error: "INTERNAL_ERROR" } });
+    expect(d.check).toHaveBeenCalledExactlyOnceWith("lookup", "user-secret-id");
+    expect(d.getCompound).toHaveBeenCalledExactlyOnceWith(2244);
+    expect(error.mock.calls).toEqual([["[api/chat] PubChem record identity check failed", { reason: "cid_mismatch" }]]);
+    expect(JSON.stringify(error.mock.calls)).not.toMatch(/2244|9999|user-secret-id/);
+    expect(contents).toEqual(snapshot);
+  });
+
+  it.each([[undefined], [null], ["2244"], [2244.5], [Number.NaN], [[2244]]])("a record whose cid is %j is refused too", async (cid) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const d = deps(vi.fn(async () => compound({ cid }) as never));
+    const r = await resolvePubChemChatContext({ selector: { cid: 2244 }, userId: "u", systemInstruction: "SYS", contents: conversation() }, d);
+    expect(r).toEqual({ kind: "failure", failure: { status: 500, error: "INTERNAL_ERROR" } });
+  });
+
+  it("the refusal is rendered as the established 500 body with Cache-Control: no-store", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const d = deps(vi.fn(async () => compound({ cid: 9999 }) as never));
+    const r = await resolvePubChemChatContext({ selector: { cid: 2244 }, userId: "u", systemInstruction: "SYS", contents: conversation() }, d);
+    if (r.kind !== "failure") throw new Error("expected a failure");
+    const res = pubchemChatFailureResponse(r.failure);
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "INTERNAL_ERROR" });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("a record of the selected CID still yields context (the check changes nothing for a correct record)", async () => {
+    const d = deps(vi.fn(async () => compound({ cid: 2244 }) as never));
+    const r = await resolvePubChemChatContext({ selector: { cid: 2244 }, userId: "u", systemInstruction: "SYS", contents: conversation() }, d);
+    expect(r.kind).toBe("context");
+    if (r.kind === "context") expect(r.pubchemContext.cid).toBe(2244);
+  });
+});

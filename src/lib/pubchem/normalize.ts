@@ -72,7 +72,7 @@ export function normalizeIdentifierList(value: unknown): number[] {
   return cids;
 }
 
-function acceptValue(tag: PubChemPropertyTag, raw: unknown): { kind: "ok"; value: string | number } | { kind: "missing" } | { kind: "rejected" } {
+export function acceptValue(tag: PubChemPropertyTag, raw: unknown): { kind: "ok"; value: string | number } | { kind: "missing" } | { kind: "rejected" } {
   if (raw === undefined || raw === null) return { kind: "missing" };
   switch (PUBCHEM_PROPERTY_KINDS[tag]) {
     case "string":
