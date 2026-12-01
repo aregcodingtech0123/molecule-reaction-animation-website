@@ -10,9 +10,9 @@ import { detectInstructionLike } from "./instruction-detection";
  *
  *   <pubchem-context-start id="ID">{one fixed-order JSON object}<pubchem-context-end id="ID">
  *
- * It knows nothing about requests, responses, Gemini, billing, authentication, caching or the network, and nothing here is
- * connected to `/api/chat/route.ts` (blocked by D8). It never throws: any failure is a generic `{ ok: false }` that carries
- * no value, no CID and no diagnostics, so a future caller can fail before credit reservation. It logs nothing.
+ * It knows nothing about requests, responses, Gemini, billing, authentication, caching or the network. `/api/chat/route.ts` reaches
+ * it through `gemini-request.ts` and `chat-context.ts`, before any credit reservation. It never throws: any failure is a generic
+ * `{ ok: false }` that carries no value, no CID and no diagnostics, so the caller can fail before credit reservation. It logs nothing.
  *
  * Per field, classification is final and happens once, in this order (the first applicable status wins):
  *   1. Phase 2 `missing` / `rejected` (and, defensively for cached records, a value of the wrong type or over the Phase 2

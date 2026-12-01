@@ -3,7 +3,7 @@ import { buildPubChemGeminiContext, PUBCHEM_GEMINI_CONTEXT_FIELDS, type PubChemG
 
 /**
  * PubChem Phase 3: composing one Gemini request that carries PubChem context (design: docs/pubchem/PHASE3_GEMINI_DESIGN.md,
- * "Request composition"). Pure and standalone: it is NOT called by `/api/chat/route.ts` (route integration is gated by D8),
+ * "Request composition"). Pure: it is called by `chat-context.ts`, which `/api/chat/route.ts` runs before any credit reservation,
  * it imports no SDK, billing, auth or network code, and it logs nothing.
  *
  * Two steps, both per request:
