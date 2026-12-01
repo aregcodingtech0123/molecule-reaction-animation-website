@@ -708,7 +708,21 @@ requirements for the owner-approved final list:
 ### Instruction-like text detection — final decisions and implementation (2026-11-28)
 
 **Status.** The owner approved architecture **Option A** and pattern **Set B**, and delegated the remaining technical choices
-(exact expressions, flags, field coverage, logging, versioning, detection-only normalisation). Those choices are recorded here.
+(exact expressions, flags, field coverage, logging, versioning, detection-only normalisation). Those choices are recorded here
+as they were decided on 2026-11-28.
+
+**Update 2026-11-29 (H3-0).** The owner treats the implemented v1 detector as the **technical baseline only**. Its exact
+expressions, flags, detection-only normalisation and matching semantics are **not finally approved** and remain open owner decisions.
+Every proposed extension is open as well: removal of default-ignorable characters beyond the six listed below (D2-a) is **not
+approved for implementation**. On 2026-11-29 the owner also recorded design **directions** for DP-1 to DP-10, among them that fields
+containing Unicode tag characters (H3-15) should be withheld; they are recorded in "H3 Stage 2 decision record" below, none of
+them is implemented, and none authorizes implementation.
+
+**Scope revision 2026-11-30.** The owner revised the H3 scope (`H3_SCOPE_REVISION_AND_CLOSURE_PLAN.md`). Stage 4 (the PubChem corpus measurement) is `WAIVED / NOT EXECUTED`.
+No new detector patterns, Unicode filtering or tag-character filtering will be developed, so the v1 detector described here is the **final detector scope of
+H3**; OVR-a, ROLE-a, D2-a and H3-15 are not implemented. Stage 7 was to be completed against that reduced scope; it is now closed with explicit exceptions (owner decision SR-4, 2026-11-30, for V7-10, V7-13 and V7-16, and the V7-15 `AUTOMATED FAIL — OWNER-APPROVED EXCEPTION` of 2026-12-01; see the stage inventory and `H3_SCOPE_REVISION_AND_CLOSURE_PLAN.md`, section 11). This is **not** evidence that v1 is effective:
+no rate was measured. DP-9 (no residual risk accepted) is unchanged: on 2026-11-30 the owner answered SR-1 that RR-1 to RR-8 stay open and **not accepted**. The owner retained the v1 implementation as the final H3 detector scope (SR-2) but did **not** separately approve its exact expressions and matching semantics, so H3-0 stays open. A limited, database-free part of Stage 7 was authorized (SR-3).
+
 The detector is **implemented as a standalone module** with unit tests. It was **first built standalone**; it is now consumed through the
 context builder and the chat route (see "Chat integration — implemented (2026-11-28)" and "Integration
 status"). **Heuristic detection, not complete prompt-injection prevention.**
@@ -726,7 +740,8 @@ tests are unchanged.
 | `PCP-DISC-1` | Prompt disclosure | `\b(?:system\|developer\|hidden)\s+(?:prompt\|message\|instructions?)\b` | A two-word hidden-prompt phrase; no single word matches |
 | `PCP-TPL-1` | Chat-template tokens | `\[\/?INST\]\|<<\/?SYS>>\|<\|[a-z0-9_]{2,32}\|>\|<\/?(?:start\|end)_of_turn>` | Literal template markup, which is not SMILES, InChI or formula syntax |
 
-(In the table, `\|` is the regex `|`.) The candidate expressions were kept after review. Two changes from the earlier exploratory
+(In the table, `\|` is the regex `|`.) The candidate expressions were kept after review; they are the v1 baseline (see the H3-0
+update above), not finally approved expressions. Two changes from the earlier exploratory
 list: `configuration` was dropped from the disclosure nouns ("absolute configuration" is stereochemistry language), and the
 qualifier allowance is four words, including `and` and `of`. No broad single-word pattern is used, and no Set C pattern.
 
@@ -781,17 +796,171 @@ A match withholds the whole field. Other fields are unaffected, and each field l
   instructions split across fields, and wording not yet seen.
 - False positives are expected mainly in prose-like `title` or `iupacName` values. The override pattern deliberately flags
   imperative label prose ("Ignore the instructions on the label…"), which the output filter treats as benign.
-- No rate has been measured on real PubChem data.
+- No rate has been measured on real PubChem data, and none will be under H3: Stage 4 was waived on 2026-11-30, so no recall, precision, false-positive or false-negative rate can be claimed.
+- Unicode (v1 baseline): only the six invisible characters above are removed from the detection copy. Other default-ignorable
+  characters (for example U+034F) and combining marks can still split a keyword. Unicode tag characters (U+E0000–U+E007F) are
+  neither withheld nor decoded. None of this is mitigated: D2-a (a static default-ignorable list) and H3-15 (withholding fields with
+  tag characters) are recorded owner design directions that are not implemented (see "H3 Stage 2 decision record"); under the 2026-11-30 scope revision they are not authorized for H3, so the limitation stands. NFKC depends on
+  the Unicode data of the Node.js runtime (ICU), which is not pinned: the local Node.js 24.22.2 reports Unicode 17.0 and ICU 78.3
+  (Stage 3 observation), while CI uses a floating `node-version: 24` whose data has not been checked.
+- `INSTRUCTION_DETECTION_VERSION` is internal. It is not exposed anywhere and is not enforced except by tests.
+- The tests are in `tests/unit/pubchem/instruction-detection.test.ts` and `tests/unit/pubchem/gemini-context.test.ts`, with route-level
+  cases in `tests/unit/pubchem/chat-route.test.ts` and `tests/unit/pubchem/chat-shared-infra.test.ts`. They pin v1 behaviour and its
+  documented limitations; they do not show that the limitations are resolved.
 
-**Integration status (D8).** The detector is consumed by the pure context builder described next. Wiring that builder into
-`/api/chat/route.ts` is **not done** and is not authorized: the route and billing need a separate authorization (the D8 Step 7.5 assessment is done: PASS with conditions)
-and a separate authorization.
+**Integration status (D8).** The detector is consumed by the pure context builder described next, and that builder is called by
+`src/lib/pubchem/chat-context.ts`, which `/api/chat/route.ts` runs before any credit reservation (see "Chat integration —
+implemented (2026-11-28)").
+
+### H3 Stage 2 decision record — owner-approved design directions (recorded 2026-11-29)
+
+**What this record is.** The owner approved the *direction* of each decision DP-1 to DP-10 below. Each entry states the approved
+direction, its limits, the evidence behind it and the evidence still outstanding. **Every status here is a design direction.**
+Nothing in this record authorizes implementation (no change to `src/lib/pubchem/instruction-detection.ts`, the context builder or any
+test), authorizes access to PubChem or to any external Unicode source, or accepts any residual risk. Recording a direction does not
+mean that its supporting evidence is complete. The Stage 3 and Stage 7a evidence cited below was reported to the owner on
+2026-11-29; the reports themselves are not stored in the repository.
+
+**Revised 2026-11-30.** The statuses below are the 2026-11-29 directions and are kept as history. Their effect under the revised H3 scope is in `H3_SCOPE_REVISION_AND_CLOSURE_PLAN.md`, section 4,
+and in the *Scope revision* lines added to DP-1, DP-3, DP-4, DP-7b, DP-9 and DP-10.
+
+Status vocabulary: `OWNER-APPROVED — DESIGN DIRECTION` (the owner approved this direction), `PENDING EVIDENCE` (evidence is needed
+before the direction can be finalised), `NOT AUTHORIZED` (implementation, data access or another action is not authorized),
+`NOT ACCEPTED` (a risk is not accepted).
+
+**H3 stage inventory** (eight stages; rows 2, 3, 4, 6, 7 and 8 revised on 2026-11-30).
+
+| Stage | Scope | Status |
+| --- | --- | --- |
+| 1 | Finalize Tranche A scope | DONE |
+| 2 | Resolve DP-1 to DP-10 | DONE as an owner decision-direction record; parts are superseded, waived or retained by the 2026-11-30 scope revision (below) |
+| 3 | Node Unicode/ICU evidence | DONE (local runtime observed; the comparison with an authoritative Unicode source is not done and is not required under the revised scope) |
+| 4 | PubChem corpus measurement | **`WAIVED / NOT EXECUTED`** (owner decision 2026-11-30). No corpus was collected or measured; this is not a pass and it produces no evidence. The plan and the readiness report are kept as historical documents |
+| 5 | Tranche A implementation | reported complete; uncommitted when first recorded; its source and tests are now committed in Commit 2 (`e84dc0cbd9902287c0ae896aced14f03ef0e6e3d`) and the documentation (Commit 1) is pending as of Step 8.7A |
+| 6 | Tranche B approved detector changes | **`NOT PURSUED`**: no new detector patterns under H3; detector v1 is the final H3 detector scope (owner decision 2026-11-30); nothing is implemented |
+| 7 | Tests, typecheck, lint, security verification | **Current status: `CLOSED WITH EXPLICIT EXCEPTIONS`** (owner decision SR-4, 2026-11-30; authoritative record: `H3_SCOPE_REVISION_AND_CLOSURE_PLAN.md`, section 11). V7-10 and V7-13 are `WAIVED / NOT EXECUTED — OWNER-APPROVED EXCEPTION` and V7-16 is `NOT VERIFIED — OWNER-APPROVED EXCEPTION`; none of them is a pass or a risk acceptance. V7-15 is an `AUTOMATED FAIL — OWNER-APPROVED EXCEPTION` (section 11.10 of that record): the automated result stays FAIL. *History (superseded where it differs):* Stage 7a (Tranche A verification, 2026-11-29) complete: the four modified test files, the PubChem suite, the root unit suite, both typechecks and targeted ESLint passed on Node.js 24.22.2; Stage 7 is not fully verified; the revised scope is in `H3_SCOPE_REVISION_AND_CLOSURE_PLAN.md`, section 7. A limited, database-free part was re-run on 2026-11-30 (section 10 of that record): V7-10 and V7-13 were `BLOCKED` at execution time (authorized with restrictions on 2026-11-30; preconditions unavailable) and V7-16 was `NOT VERIFIED`; SR-4 then recorded all three as owner-approved exceptions. The project-wide lint command fails with 46 pre-existing findings in untouched files, recorded as an owner-approved non-blocking exception. The real SQL-backed reservation path, the production build and CI behaviour remain unverified (section 11 of that record) |
+| 8 | Final acceptance, commit, push | LIMITED ACCEPTANCE REVIEW IN PROGRESS — FINAL ACCEPTANCE NOT GRANTED; COMMIT 2 CREATED; COMMIT 1 PENDING; PUSH NOT PERFORMED; FETCH NOT AUTHORIZED (AS OF STEP 8.7A) (current Git state: `H3_SCOPE_REVISION_AND_CLOSURE_PLAN.md`, section 11.12); acceptance criteria are in `H3_SCOPE_REVISION_AND_CLOSURE_PLAN.md`, section 8; commit and push are separate operations that each require explicit owner authorization |
+
+**DP-1 — Detector baseline and candidate scope.** `OWNER-APPROVED — DESIGN DIRECTION`; `PENDING EVIDENCE`; implementation `NOT AUTHORIZED`.
+- *Direction:* preserve the implemented v1 detector as the technical baseline; do not replace or silently rewrite the v1 expressions.
+  The candidate families OVR-a (verb inflections and separators for `PCP-OVR-1`) and ROLE-a (contraction forms for `PCP-ROLE-1`) may be
+  evaluated after the required corpus evidence is available.
+- *Limits:* approval to evaluate a candidate family only. No proposed expression text, exact pattern text, matching semantics or
+  candidate implementation is approved. The other candidates discussed in the Stage 2 package (a "no longer" form of ROLE, a DISC
+  request form, TPL role tags and headings, noun extensions) are not part of this direction; they remain deferred and unapproved. The
+  v1 expressions remain "baseline, not finally approved" (H3-0).
+- *Evidence:* v1 expressions and their known gaps are pinned by `tests/unit/pubchem/instruction-detection.test.ts`; Stage 7a passed.
+- *Outstanding:* Stage 4 measurement (DP-10) per candidate, then an owner decision on exact expressions.
+- *Dependencies:* DP-10, Stage 4; implementation only in Stage 6.
+- *Scope revision 2026-11-30:* candidate evaluation will not happen under H3 (Stage 4 waived; Stage 6 adds no patterns). OVR-a and ROLE-a are not implemented or promoted. The baseline direction is retained.
+
+**DP-2 — Normalization and matching baseline.** `OWNER-APPROVED — DESIGN DIRECTION`; implementation `NOT AUTHORIZED` (nothing changes).
+- *Direction:* retain as the baseline NFKC normalisation, the existing case-insensitive matching (`i` flag), the existing pattern
+  order and first-match-wins. Introduce no additional normalisation, flags, matching modes or reordering.
+- *Limits:* the decision names those four items. Whitespace handling (`\s+`), the absence of multiline flags and the order of the
+  detection-copy steps (ill-formed check, NFKC, removal of six characters) are existing behaviour and are unchanged; no change to them
+  is approved. This does not approve the exact expressions.
+- *Evidence:* Stage 3 observed on Node.js 24.22.2 that NFKC maps U+017F to `s`, U+212A to `K`, fullwidth letters and ligatures to
+  ASCII and the listed space characters to U+0020, and that non-Unicode `/i` does not fold U+0131, U+0130, U+212A or U+017F.
+- *Outstanding:* the Unicode data of CI's floating Node.js 24 has not been checked.
+
+**DP-3 — Unicode data source and versioning (default-ignorable characters, D2-a).** `OWNER-APPROVED — DESIGN DIRECTION`; `PENDING EVIDENCE`; implementation `NOT AUTHORIZED`.
+- *Direction:* evaluate a versioned, static `Default_Ignorable_Code_Point` list as the preferred approach. The list must carry an
+  explicit source and a recorded Unicode version.
+- *Limits:* a direction to evaluate, not adoption. No list is approved, and D2-a is not approved for implementation.
+- *Evidence:* Node.js 24.22.2 reports Unicode 17.0 and ICU 78.3. Stage 3 enumerated the runtime's
+  `\p{Default_Ignorable_Code_Point}` set: 4,174 code points in 17 ranges, including the six characters v1 removes and all of
+  U+E0000–U+E007F. This is the runtime's own data.
+- *Outstanding (pending evidence):* the runtime enumeration has **not** been compared with an authoritative Unicode Character
+  Database source, so no independent authoritative verification is claimed. That comparison is required before the static list is
+  finalised. No external Unicode data has been fetched; doing so needs a separate authorization.
+- *Dependencies:* DP-4 (decided separately), DP-8 (version metadata).
+- *Scope revision 2026-11-30:* not pursued. No list is adopted and no Unicode filtering is added; the comparison with an authoritative Unicode source is not performed. The limitation stays open.
+
+**DP-4 — Unicode tag characters (H3-15).** `OWNER-APPROVED — DESIGN DIRECTION`; implementation `NOT AUTHORIZED`.
+- *Direction:* fields containing Unicode tag characters (U+E0000–U+E007F) should be withheld.
+- *Limits:* a direction, not a change. It would amend the approved character-safety policy (above) only when separately authorized and
+  implemented; no detector, builder or test code was changed. The exact code-point set is fixed at implementation; this record names the
+  range as the owner stated it. This direction is separate from DP-3.
+- *Evidence:* Stage 3 observed that the whole tag block is in the runtime's default-ignorable set and that `JSON.stringify` keeps tag
+  characters unchanged and `JSON.parse` returns them intact. The rationale: the detector judges a transformed copy of a value while the
+  builder serializes the original, so tag-encoded text is currently judged clean and forwarded unchanged.
+- *Outstanding:* how Gemini interprets tag characters is **untested and unverified**; no inference is drawn from the JavaScript
+  serialization result. Whether tag characters occur in real PubChem fields is unmeasured.
+- *Scope revision 2026-11-30:* tag-character filtering is not authorized under the revised H3 scope and is not implemented. The direction above is kept as history and is not described as withdrawn. The limitation stays open.
+
+**DP-5 — Pattern evaluation order.** `OWNER-APPROVED — DESIGN DIRECTION`; implementation `NOT AUTHORIZED` (nothing changes).
+- *Direction:* retain the fixed order (`PCP-OVR-1`, `PCP-ROLE-1`, `PCP-DISC-1`, `PCP-TPL-1`) and first-match-wins. Do not reorder patterns
+  or introduce multi-match output.
+- *Evidence:* the order and the precedence cases are pinned by `instruction-detection.test.ts`; Stage 7a passed.
+- *Outstanding:* none. Any future candidate's position in the order would need its own decision; none was made.
+
+**DP-6 — Withholding and fail-closed behaviour.** `OWNER-APPROVED — DESIGN DIRECTION`; implementation `NOT AUTHORIZED` (nothing changes).
+- *Direction:* retain whole-field withholding when a field matches an instruction-like pattern; retain rejection of ill-formed input;
+  preserve fail-closed behaviour. A detector or context-builder failure must prevent the Gemini invocation and the credit
+  reservation, consistent with the existing approved design. Internal detector details are not exposed to the user. No change to the
+  route, billing or prompt.
+- *Limits:* the existing distinctions stay: a field match is `withheld`, ill-formed input is `rejected`, a builder failure is a 500
+  `INTERNAL_ERROR` before reservation, and a context in which every field is omitted becomes ordinary chat.
+- *Evidence:* Stage 7a: the Tranche A tests for detector exception, route failure before reservation and Gemini, and all-withheld
+  ordinary chat passed on Node.js 24.22.2.
+- *Outstanding:* none for this direction.
+
+**DP-7a — Detector logging.** `OWNER-APPROVED — DESIGN DIRECTION`; implementation `NOT AUTHORIZED` (nothing changes).
+- *Direction:* do not log detector match content or matched text; add no detector-match logs; preserve the existing direction.
+- *Evidence:* the detector and builder log nothing; the Tranche A privacy tests passed in Stage 7a.
+
+**DP-7b — Builder-failure logging.** `OWNER-APPROVED — DESIGN DIRECTION` (constrained, for consideration only); implementation `NOT AUTHORIZED`.
+- *Direction:* a fixed, non-sensitive reason-code approach may be considered for logging context-builder failures.
+- *Limits:* this is a constrained design direction, not permission to add logging code. No user text, PubChem value, matched content,
+  regex content or other sensitive payload detail may be logged, and any future implementation must stay consistent with the existing
+  privacy and security design.
+- *Evidence:* today a builder failure is returned as a 500 without any log line.
+- *Outstanding:* the reason code itself, whether to add it at all, and its implementation each need a later owner decision.
+- *Scope revision 2026-11-30:* no logging change is authorized under the revised scope. It remains an unimplemented consideration; dropping it was not stated.
+
+**DP-8 — Input cap and version metadata.** `OWNER-APPROVED — DESIGN DIRECTION`; implementation `NOT AUTHORIZED` (nothing changes).
+- *Direction:* retain the 10,000-character per-field limit; record Unicode 17.0 and ICU 78.3 as the locally observed runtime metadata;
+  keep the detector versioning approach (a behaviour-changing detector update requires an appropriate version change, as described
+  under "Versioning" above). The cap, the detector version and the implementation do not change.
+- *Limits:* the Unicode and ICU versions are **local observations** on Node.js 24.22.2, not a guarantee for CI, whose
+  `node-version: 24` floats. Stage 3 observed a maximum NFKC expansion of 18 UTF-16 code units per code point (U+FDFA), so the cap can
+  produce up to about 180,000 normalised UTF-16 code units for one field under that observation. This is **not** a measured detector
+  performance guarantee; the adversarial regression guards of Stage 7a only check correctness within a generous time limit.
+- *Not decided:* no finer rule for what counts as a version-changing update, and no convention for identifiers when an expression
+  changes, was approved.
+
+**DP-9 — Residual risk.** `NOT ACCEPTED`.
+- *Direction:* no residual risk is accepted at this stage. Known limitations and unverified assumptions stay open risks (see "Known
+  limits" above and the T9 residual risks below). Technical direction approval is not security acceptance.
+- *Outstanding:* acceptance needs a later, explicit owner decision based on completed evidence and verification.
+- *Scope revision 2026-11-30:* DP-9 is unchanged. Waiving Stage 4 is not a risk acceptance. On 2026-11-30 the owner answered SR-1 (`H3_SCOPE_REVISION_AND_CLOSURE_PLAN.md`, section 6): RR-1 to RR-8 stay open and **not accepted**, and DP-9 stays `NOT ACCEPTED`. Any later acceptance can no longer rest on corpus evidence, which will not exist.
+
+**DP-10 — PubChem corpus measurement.** `OWNER-APPROVED — DESIGN DIRECTION` (design only); `NOT AUTHORIZED` (no data collection).
+- *Direction:* the preferred design is a 5,000-compound sample, with two evidence populations kept separate: (1) a random CID sample for
+  estimating broad-population behaviour, and (2) a curated or popular compound sample for practical exposure and high-visibility
+  compounds. They are not merged into one statistical rate. Each is reported separately with its sampling method,
+  inclusion and exclusion criteria, detector version, field coverage, match counts, false-positive review and limitations.
+- *Limits:* this approves the measurement design direction only. It does not authorize data collection, network requests, PubChem API
+  access or corpus processing. How the 5,000 compounds are divided between the two populations, the seed, the statistical method,
+  the review procedure, retention and licensing were not specified and are to be fixed in the Stage 4 plan.
+- *Outstanding:* Stage 4 requires a separate, explicit owner authorization for external data access.
+- *Scope revision 2026-11-30:* **`WAIVED / NOT EXECUTED`**. The measurement design is not carried out; this is not a pass.
+
+**Summary of this record.**
+- Stage 2 is complete as an owner decision-direction record. It does not mean that all evidence requirements are complete: DP-1, DP-3
+  and DP-4 are evidence-dependent (Stage 4 measurement, an authoritative Unicode source, Gemini's behaviour for tag characters).
+- It does not authorize Stage 4 external data access, Stage 6 implementation, or Stage 8 acceptance, commit or push.
+- DP-9: no residual risk is accepted.
+- 2026-11-30: Stage 4 was waived and Stage 6 reduced to "no new patterns" (v1 is the final H3 detector scope); DP-9 is unchanged and still open.
+- H3 is not complete.
 
 ### Pure Gemini context builder — implemented (2026-11-28); consumed by the chat route since the chat integration
 
-**Code.** `src/lib/pubchem/gemini-context.ts`, tests `tests/unit/pubchem/gemini-context.test.ts` (97 tests, run in the Node test environment). It imports only
+**Code.** `src/lib/pubchem/gemini-context.ts`, tests `tests/unit/pubchem/gemini-context.test.ts` (run in the Node test environment). It imports only
 `node:crypto`, the Phase 2 types and constants, and the detector. It uses no request or response object, Gemini SDK, billing,
-authentication, cache or network, and it logs nothing. **It is not called from anywhere**: `/api/chat/route.ts` is unchanged.
+authentication, cache or network, and it logs nothing. **It is called through** `gemini-request.ts` and `chat-context.ts`, which
+`/api/chat/route.ts` runs before any credit reservation.
 
 **Contract.**
 - *Input:* a Phase 2 `CompoundDetailResponse` (only `cid`, `properties`, `missingProperties` and `rejectedProperties` are read; the
@@ -981,11 +1150,14 @@ top-level property** of the future chat response, at the same level as the exist
 - The Phase 2 compound-detail response and its cache contract are not altered.
 - Existing clients must remain compatible with responses containing the additive property.
 
-**Current state (as read on 2026-11-28; the route and client do not implement this contract).** The chat route returns
+**Historical state (as read on 2026-11-28, before the chat integration; the route and client did not yet implement this contract).** The chat route returns
 `{ message, balance }` on success (`src/app/api/chat/route.ts:301`); the shared type `ChatResponseBody` declares only `message`
 (`src/lib/ai/chat-types.ts`); `postChatMessages` returns the parsed body cast to that type, and `useAiChat` reads `reply.message`
 only. **Future implementation requirement:** the actual route response, `ChatResponseBody` and the `useAiChat` integration are to
 be verified and updated only under a separately authorized implementation task (D8 applies to the route).
+**Update:** the chat integration has since been implemented. The route returns `pubchemContext` as a sibling of `message` and
+`balance` when useful PubChem context was sent (`src/app/api/chat/route.ts`), and `src/lib/ai/chat-types.ts`, `src/lib/ai/chat-api.ts`,
+`src/lib/ai/chat-pubchem.ts` and `src/hooks/useAiChat.ts` carry it.
 
 **The builder's `fieldStatus`.** The internal value (names only) **does not by itself authorize** exposing it through any API.
 Exposure follows this contract, subject to D8 for the route.
@@ -1148,7 +1320,7 @@ preamble is appended by composition, not edited into the constant), the Phase 2 
 
 ### Chat integration — implemented (2026-11-28, branch `feat/pubchem-phase3-chat-integration`)
 
-Owner-authorized, database-free, uncommitted. **Not production-approved; D9 is pending.** No billing, Step 7.3, Step 7.5, `services/**`
+Owner-authorized and database-free. *Status when written (2026-11-28): uncommitted on that branch; it has since been committed there (`7021864`) and merged into `main` (`9faac6a`), as `README.md` records.* **Not production-approved; D9 is pending.** No billing, Step 7.3, Step 7.5, `services/**`
 or database file was changed.
 
 **Request contract.** `POST /api/chat` accepts an optional `pubchemContext: { cid: number }`. It must be a plain object with exactly the
@@ -1229,7 +1401,7 @@ not verified. The consumed `?pubchemCid=` parameter is removed from the address 
 and history state kept) and again on "Remove context". Compounds are chosen by CID or from the compound page, not by name
 inside the chat.
 
-### Residual risks of PubChem context in the AI chat (T9) — accepted, not eliminated
+### Residual risks of PubChem context in the AI chat (T9) — not eliminated; owner risk acceptance pending
 
 1. **Instruction-like text in PubChem data.** Names and identifiers are third-party-contributed. A value that looks like an
    instruction can reach the model if no pattern recognises it.
@@ -1273,8 +1445,9 @@ not legal or privacy approval.
 
 ### Unresolved after this record
 
-1. *(Resolved 2026-11-28: the instruction-like pattern set, flags, normalisation, logging and versioning are decided; see the
-   final-decisions subsection above.)* Wiring the detector into a Gemini projection and the chat route still needs a separate authorization (D8 assessment: PASS with conditions).
+1. *(Implemented as the v1 baseline on 2026-11-28; the exact expressions, flags, normalisation and matching semantics remain open
+   owner decisions per H3-0, 2026-11-29; see the final-decisions subsection above.)* The detector is wired through the Gemini
+   projection into `/api/chat` (see "Chat integration — implemented (2026-11-28)").
 *(The final preamble wording, whether it identifies the data turn, the final metadata contract and UI vocabulary, the response
 envelope placement and the field-name vocabulary were decided on 2026-11-28 and are no longer listed here; see the subsections
 above. What remains for them is future implementation and verification, listed under "Integration prerequisites".)*

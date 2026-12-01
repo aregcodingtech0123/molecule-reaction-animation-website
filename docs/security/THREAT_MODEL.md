@@ -112,11 +112,13 @@ a marker collision, frames it with a per-request random id as a separate user tu
 "untrusted reference data" instruction to the system prompt. Every PubChem step runs before the credit reservation; a failure ends
 the request with no reservation and no model call. Details: `docs/pubchem/PHASE3_GEMINI_DESIGN.md`.
 
-Residual risks, accepted and **not eliminated**: PubChem text is third-party-contributed and may carry instruction-like content;
-the pattern set is a heuristic and cannot reliably catch other languages, paraphrases, homoglyphs or multi-field attacks; Gemini
+Residual risks, **not eliminated** (formal owner risk acceptance is pending): PubChem text is third-party-contributed and may carry
+instruction-like content; the instruction-like pattern set is the implemented v1 baseline (its exact expressions are not finally
+approved) and is a heuristic that cannot reliably catch other languages, paraphrases, homoglyphs or multi-field attacks, and it does
+not cover Unicode tag characters, invisible characters beyond the six it removes, or combining marks; Gemini
 gives no guarantee that its answer is grounded in, or consistent with, the supplied data; the shared cache can serve data up to
 seven days old; and the preamble is defense in depth that has not been tested against Gemini. The owner/legal privacy review (D9) of
-PubChem-derived context reaching Google is **pending**, and production release is prohibited until it is completed.
+PubChem-derived context reaching Google is **pending**, and production release is prohibited until it is completed. H3 scope revision (2026-11-30): no corpus measurement was performed (the PubChem corpus measurement was waived) and no new detector patterns or Unicode filters will be added, so the detector gaps above stand and no detection rate is known; formal owner risk acceptance is still a separate, open decision.
 
 ## 6. Assumptions and out of scope
 
